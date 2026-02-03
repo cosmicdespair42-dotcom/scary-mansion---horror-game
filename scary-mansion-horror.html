@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>SCARY MANSION: GHOST GIRL ESCAPE</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: 'Courier New', monospace; }
+        #ui { position: absolute; bottom: 40px; left: 40px; color: #fff; text-shadow: 2px 2px #000; pointer-events: none; z-index: 10; }
+        #crosshair { position: absolute; top: 50%; left: 50%; width: 10px; height: 10px; border: 1px solid rgba(255,255,255,0.4); border-radius: 50%; transform: translate(-50%, -50%); }
+        #overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: flex; flex-direction: column; justify-content: center; align-items: center; background: #000; color: #f00; z-index: 100; text-align: center; }
+        #popup { position: absolute; top: 30%; width: 100%; text-align: center; color: #fff; font-style: italic; font-size: 1.5rem; display: none; text-shadow: 2px 2px #000; pointer-events: none; }
+        #flash { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: #fff; opacity: 0; pointer-events: none; z-index: 50; }
+        #win { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: #fff; color: #000; display: none; flex-direction: column; justify-content: center; align-items: center; z-index: 150; }
+        button { padding: 15px 40px; font-size: 1.2rem; cursor: pointer; background: #111; color: #fff; border: 2px solid #f00; margin-top: 20px; transition: 0.3s; }
+        button:hover { background: #f00; color: #000; }
+    </style>
+</head>
+<body>
+
+    <div id="flash"></div>
+    <div id="crosshair"></div>
+    <div id="popup">The door is blocked. I need a tool.</div>
+    <div id="ui">
+        <div id="status" style="font-size: 1.4em; color: #f00;">OBJECTIVE: I need to escape this scary mansion...</div>
+        <div id="inventory">INVENTORY: EMPTY</div>
+    </div>
+
+    <div id="overlay">
+        <h1 style="font-size: 3em; letter-spacing: 5px;">SCARY MANSION</h1>
+        <h2 style="color: #666;">GHOST GIRL ESCAPE</h2>
+        <button onclick="start()">WAKE UP</button>
+    </div>
+
+    <div id="win">
+        <h1 style="font-size: 4em;">YOU ESCAPED!</h1>
+        <p>The nightmare is over.</p>
+        <button onclick="location.reload()" style="background:#000; color:#fff; border-color:#000;">RESTART</button>
+    </div>
+
+    <script type="importmap">
+        { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+
+        let scene, camera, renderer, clock, ghost, bedroomHinge;
+        let moveF = false, moveB = false, moveL = false, moveR = false;
+        let footstepTime = 0;
+
+        const state = {
+            inventory: null,
+            bedroomOpen: false,
+            doorAngle: 0,
+            started: false,
+            ghostActive: false,
+            doorPhase: 0 
+        };
+
+        const walls = [];
+        const items = [];
+        const handGroup = new THREE.Group();
+
+        // --- PROCEDURAL TEXTURES ---
+        function createWallTex() {
+            const canvas = document.createElement('canvas'); canvas.width = 256; canvas.height = 256;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#333'; ctx.fillRect(0,0,256,256);
+            ctx.strokeStyle = '#111'; ctx.lineWidth = 5;
+            for(let i=0; i<4; i++) {
+                for(let j=0; j<8; j++) {
+                    ctx.strokeRect(j*64 - (i%2?32:0), i*64, 64, 64);
+                    ctx.fillStyle = `rgba(0,0,0,${Math.random()*0.2})`; ctx.fillRect(j*64 - (i%2?32:0), i*64, 64, 64);
+                }
+            }
+            const tex = new THREE.CanvasTexture(canvas); tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.repeat.set(2, 1);
+            return tex;
+        }
+
+        function createFloorTex() {
+            const canvas = document.createElement('canvas'); canvas.width = 256; canvas.height = 256;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#1a0f00'; ctx.fillRect(0,0,256,256);
+            ctx.strokeStyle = '#000'; ctx.lineWidth = 2;
+            for(let i=0; i<8; i++) {
+                ctx.strokeRect(0, i*32, 256, 32);
+                ctx.fillStyle = `rgba(255,255,255,${Math.random()*0.05})`; ctx.fillRect(0, i*32, 256, 32);
+            }
+            const tex = new THREE.CanvasTexture(canvas); tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.repeat.set(10, 10);
+            return tex;
+        }
+
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        function sfx(f, t, v, d) {
+            if (!state.started) return;
+            const o = audioCtx.createOscillator();
+            const g = audioCtx.createGain();
+            o.type = t; o.frequency.setValueAtTime(f, audioCtx.currentTime);
+            g.gain.setValueAtTime(v, audioCtx.currentTime);
+            g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + d);
+            o.connect(g); g.connect(audioCtx.destination);
+            o.start(); o.stop(audioCtx.currentTime + d);
+        }
+
+        window.start = () => {
+            document.getElementById('overlay').style.display = 'none';
+            document.body.requestPointerLock();
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            state.started = true;
+        };
+
+        function createGhostGirl() {
+            const g = new THREE.Group();
+            const dress = new THREE.Mesh(new THREE.ConeGeometry(0.4, 1.4, 8), new THREE.MeshBasicMaterial({color: 0xeeeeee, transparent: true, opacity: 0.4}));
+            dress.position.y = 0.7;
+            const head = new THREE.Mesh(new THREE.SphereGeometry(0.25), new THREE.MeshBasicMaterial({color: 0xdddddd, transparent: true, opacity: 0.6}));
+            head.position.y = 1.4;
+            const hair = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.7, 0.2), new THREE.MeshBasicMaterial({color: 0x000000, transparent: true, opacity: 0.8}));
+            hair.position.set(0, 1.3, 0.1);
+            g.add(dress, head, hair);
+            return g;
+        }
+
+        function createHammer() {
+            const group = new THREE.Group();
+            const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.5), new THREE.MeshStandardMaterial({color: 0x4e342e}));
+            const head = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.15, 0.25), new THREE.MeshStandardMaterial({color: 0x333333, metalness: 0.8, roughness: 0.2}));
+            head.position.y = 0.25;
+            group.add(handle, head);
+            return group;
+        }
+
+        function createCrowbar() {
+            const group = new THREE.Group();
+            const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.6), new THREE.MeshStandardMaterial({color: 0x770000, metalness: 0.5}));
+            const hook = new THREE.Mesh(new THREE.TorusGeometry(0.06, 0.02, 8, 8, Math.PI), new THREE.MeshStandardMaterial({color: 0x770000}));
+            hook.position.y = 0.3; hook.rotation.z = Math.PI / 2;
+            group.add(bar, hook);
+            return group;
+        }
+
+        function init() {
+            scene = new THREE.Scene();
+            scene.fog = new THREE.FogExp2(0x000000, 0.15); // Slightly thinner fog
+            clock = new THREE.Clock();
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 0.1, 1000);
+            
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            document.body.appendChild(renderer.domElement);
+
+            const wallMat = new THREE.MeshStandardMaterial({ map: createWallTex() });
+            const floorMat = new THREE.MeshStandardMaterial({ map: createFloorTex() });
+
+            scene.add(new THREE.AmbientLight(0x111111)); // Small bump in ambient
+            const flashlight = new THREE.SpotLight(0xffffff, 40, 20, 0.45, 0.3); // Brighter flashlight
+            camera.add(flashlight); flashlight.position.set(0,0,0.1); flashlight.target.position.set(0,0,-1);
+            camera.add(flashlight.target); camera.add(handGroup);
+            handGroup.position.set(0.4, -0.4, -0.6);
+            scene.add(camera);
+
+            const floor = new THREE.Mesh(new THREE.PlaneGeometry(100, 100), floorMat);
+            floor.rotation.x = -Math.PI/2; scene.add(floor);
+
+            function addWall(x, z, w, d, name="") {
+                const m = new THREE.Mesh(new THREE.BoxGeometry(w, 4, d), wallMat);
+                m.position.set(x, 2, z); m.userData.name = name;
+                scene.add(m); 
+                walls.push(new THREE.Box3().setFromObject(m));
+                return m;
+            }
+
+            // Room Boundaries
+            addWall(0, -15, 30, 1); addWall(0, 15, 30, 1);
+            addWall(-15, 0, 1, 30); addWall(15, 0, 1, 30);
+            addWall(-11, -10, 8, 1); addWall(-5, -14, 1, 2); 
+
+            // Inner Door (Progression Trigger)
+            bedroomHinge = new THREE.Group();
+            bedroomHinge.position.set(-5, 0, -13); 
+            const doorObj = new THREE.Mesh(new THREE.BoxGeometry(0.15, 3.8, 3.0), new THREE.MeshStandardMaterial({color: 0x2b1d12}));
+            doorObj.position.set(0, 1.9, 1.5); 
+            bedroomHinge.add(doorObj);
+            scene.add(bedroomHinge);
+
+            const exit = addWall(14.5, 0, 1.1, 5, "mainDoor");
+            exit.material.color.set(0x330000);
+
+            // Tools
+            const h = createHammer(); h.position.set(-12, 0.3, 12); h.userData.name = "Hammer";
+            scene.add(h); items.push(h);
+
+            const c = createCrowbar(); c.position.set(12, 0.3, 12); c.userData.name = "Crowbar";
+            scene.add(c); items.push(c);
+
+            const k = new THREE.Group();
+            k.add(new THREE.Mesh(new THREE.TorusGeometry(0.06, 0.015), new THREE.MeshStandardMaterial({color: 0xffcc00, metalness: 1})));
+            k.position.set(-13, 0.4, -13); k.userData.name = "Main Key";
+            scene.add(k); items.push(k);
+
+            ghost = createGhostGirl();
+            ghost.position.y = -10; 
+            scene.add(ghost);
+
+            camera.position.set(-13, 1.7, 10);
+        }
+
+        function checkHit(pos) {
+            const pBox = new THREE.Box3().setFromCenterAndSize(pos, new THREE.Vector3(0.6, 1.8, 0.6));
+            for(let w of walls) { if(pBox.intersectsBox(w)) return true; }
+            if(!state.bedroomOpen) {
+                const dBox = new THREE.Box3().setFromObject(bedroomHinge);
+                if(pBox.intersectsBox(dBox)) return true;
+            }
+            return false;
+        }
+
+        function interact() {
+            items.forEach(item => {
+                if(item.visible && camera.position.distanceTo(item.position) < 2.5) {
+                    state.inventory = item.userData.name;
+                    item.visible = false;
+                    document.getElementById('inventory').innerText = "INVENTORY: " + state.inventory;
+                    sfx(440, 'triangle', 0.1, 0.2);
+                    
+                    while(handGroup.children.length > 0) handGroup.remove(handGroup.children[0]);
+                    const hc = item.clone(); hc.visible = true; hc.position.set(0,0,0);
+                    hc.rotation.set(0,0,0);
+                    handGroup.add(hc);
+                }
+            });
+
+            const mainDoor = scene.children.find(c => c.userData.name === "mainDoor");
+            if(camera.position.distanceTo(mainDoor.position) < 4) {
+                if (state.doorPhase === 0 && state.inventory === "Hammer") {
+                    state.doorPhase = 1; state.inventory = null;
+                    sfx(100, 'square', 0.4, 0.3);
+                } else if (state.doorPhase === 1 && state.inventory === "Crowbar") {
+                    state.doorPhase = 2; state.inventory = null;
+                    sfx(150, 'sawtooth', 0.3, 0.4);
+                } else if (state.doorPhase === 2 && state.inventory === "Main Key") {
+                    state.doorPhase = 3;
+                    document.getElementById('win').style.display = 'flex';
+                    document.exitPointerLock();
+                }
+                document.getElementById('inventory').innerText = "INVENTORY: " + (state.inventory || "EMPTY");
+                while(!state.inventory && handGroup.children.length > 0) handGroup.remove(handGroup.children[0]);
+            }
+
+            if(camera.position.distanceTo(bedroomHinge.position) < 4) {
+                state.bedroomOpen = true;
+                state.ghostActive = true;
+                sfx(50, 'sawtooth', 0.2, 1);
+            }
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            if(!state.started) return;
+            const delta = clock.getDelta();
+
+            const dir = new THREE.Vector3(); camera.getWorldDirection(dir); dir.y = 0; dir.normalize();
+            const side = new THREE.Vector3().crossVectors(new THREE.Vector3(0,1,0), dir).normalize();
+            let move = new THREE.Vector3(0,0,0);
+            if(moveF) move.add(dir); if(moveB) move.sub(dir);
+            if(moveL) move.add(side); if(moveR) move.sub(side);
+
+            if(move.length() > 0) {
+                move.normalize().multiplyScalar(4.5 * delta);
+                if(!checkHit(camera.position.clone().setX(camera.position.x + move.x))) camera.position.x += move.x;
+                if(!checkHit(camera.position.clone().setZ(camera.position.z + move.z))) camera.position.z += move.z;
+                footstepTime += delta;
+                if(footstepTime > 0.4) { sfx(60, 'sine', 0.05, 0.1); footstepTime = 0; }
+            }
+
+            if(state.bedroomOpen && state.doorAngle < 1.5) {
+                state.doorAngle += delta * 2;
+                bedroomHinge.rotation.y = state.doorAngle;
+            }
+
+            const mainDoor = scene.children.find(c => c.userData.name === "mainDoor");
+            const dist = camera.position.distanceTo(mainDoor.position);
+            const popup = document.getElementById('popup');
+            if(dist < 4) {
+                popup.style.display = 'block';
+                const msgs = ["Needs Hammer for the boards", "Needs Crowbar for the metal bar", "Needs Main Key for the lock"];
+                popup.innerText = msgs[state.doorPhase] || "Freedom!";
+            } else popup.style.display = 'none';
+
+            if(state.ghostActive) {
+                if(ghost.position.y < 0) ghost.position.set(10, 0.8, 0);
+                ghost.position.lerp(new THREE.Vector3(camera.position.x, 0.8, camera.position.z), 0.0035);
+                ghost.lookAt(camera.position.x, 0.8, camera.position.z);
+                if(ghost.position.distanceTo(camera.position) < 1.3) {
+                    document.getElementById('flash').style.opacity = 1;
+                    sfx(40, 'square', 0.8, 1);
+                    setTimeout(() => location.reload(), 1200);
+                }
+            }
+            renderer.render(scene, camera);
+        }
+
+        window.addEventListener('keydown', e => {
+            if(e.code === 'KeyW') moveF = true; if(e.code === 'KeyS') moveB = true;
+            if(e.code === 'KeyA') moveL = true; if(e.code === 'KeyD') moveR = true;
+            if(e.code === 'KeyE') interact();
+        });
+        window.addEventListener('keyup', e => {
+            if(e.code === 'KeyW') moveF = false; if(e.code === 'KeyS') moveB = false;
+            if(e.code === 'KeyA') moveL = false; if(e.code === 'KeyD') moveR = false;
+        });
+        window.addEventListener('mousemove', e => {
+            if(document.pointerLockElement) {
+                camera.rotation.y -= e.movementX * 0.002;
+                camera.rotation.x = Math.max(-1.4, Math.min(1.4, camera.rotation.x - e.movementY * 0.002));
+            }
+        });
+
+        init(); animate();
+    </script>
+</body>
+</html>
